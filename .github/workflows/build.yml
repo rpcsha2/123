@@ -1,326 +1,325 @@
-
 name: Build Clarifae DeepFilterNet ARM64
 
 on:
-  workflow_dispatch:
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
 
-    steps:
-      - name: Download Clarifae source
-        uses: actions/checkout@v4
-        with:
-          repository: Profazia/clarifae
-          ref: 505c0a9a5f1578ddea48eb30747dc15d2978b733
-          path: module
-          persist-credentials: false
+    steps:
+      - name: Download Clarifae source
+        uses: actions/checkout@v4
+        with:
+          repository: Profazia/clarifae
+          ref: 505c0a9a5f1578ddea48eb30747dc15d2978b733
+          path: module
+          persist-credentials: false
 
-      - name: Download DeepFilterNet source
-        uses: actions/checkout@v4
-        with:
-          repository: Rikorose/DeepFilterNet
-          ref: 7b14b895fe7fc42cab72b4a4c1e49c982bd6404b
-          path: deepfilter
-          persist-credentials: false
+      - name: Download DeepFilterNet source
+        uses: actions/checkout@v4
+        with:
+          repository: Rikorose/DeepFilterNet
+          ref: 7b14b895fe7fc42cab72b4a4c1e49c982bd6404b
+          path: deepfilter
+          persist-credentials: false
 
-      - name: Prepare Android and Rust tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "ndk;28.2.13676358"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" \
-            >> "$GITHUB_ENV"
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add aarch64-linux-android
+      - name: Prepare Android and Rust tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" \
+            >> "$GITHUB_ENV"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
 
-      - name: Embed model and fix integration
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 <<'PY'
-          from pathlib import Path
-          import re
+      - name: Embed model and fix integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          from pathlib import Path
+          import re
 
-          def replace(path, old, new):
-              p = Path(path)
-              s = p.read_text()
-              if old not in s:
-                  raise RuntimeError(f"Patch does not match: {path}")
-              p.write_text(s.replace(old, new))
+          def replace(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              if old not in s:
+                  raise RuntimeError(f"Patch does not match: {path}")
+              p.write_text(s.replace(old, new))
 
-          # Embed the model: audioserver need not read /data/adb.
-          replace(
-              "deepfilter/libDF/src/capi.rs",
-              'DfParams::new(PathBuf::from(model_path)).expect("Could not load model from path")',
-              'DfParams::default()'
-          )
+          # Embed the model: audioserver need not read /data/adb.
+          replace(
+              "deepfilter/libDF/src/capi.rs",
+              'DfParams::new(PathBuf::from(model_path)).expect("Could not load model from path")',
+              'DfParams::default()'
+          )
 
-          # Return NULL if model initialization panics.
-          replace(
-              "deepfilter/libDF/src/capi.rs",
-              """let df = DFState::new(path, 1, atten_lim, log_level);
-              Box::into_raw(df.boxed())""",
-              """match std::panic::catch_unwind(|| {
-                  DFState::new(path, 1, atten_lim, log_level)
-              }) {
-                  Ok(df) => Box::into_raw(df.boxed()),
-                  Err(_) => std::ptr::null_mut(),
-              }"""
-          )
+          # Return NULL if model initialization panics.
+          replace(
+              "deepfilter/libDF/src/capi.rs",
+              """let df = DFState::new(path, 1, atten_lim, log_level);
+              Box::into_raw(df.boxed())""",
+              """match std::panic::catch_unwind(|| {
+                  DFState::new(path, 1, atten_lim, log_level)
+              }) {
+                  Ok(df) => Box::into_raw(df.boxed()),
+                  Err(_) => std::ptr::null_mut(),
+              }"""
+          )
 
-          # Match the actual three-argument C API.
-          replace(
-              "module/native/backend_deepfilternet.c",
-              "df_create(const char* path, float atten_lim_db);",
-              "df_create(const char* path, float atten_lim_db, const char* log_level);"
-          )
-          replace(
-              "module/native/backend_deepfilternet.c",
-              "extern ptrdiff_t df_get_frame_length",
-              "extern size_t    df_get_frame_length"
-          )
-          replace(
-              "module/native/backend_deepfilternet.c",
-              "df_create(DF_MODEL_PATH, s->atten_db)",
-              'df_create("", s->atten_db, NULL)'
-          )
+          # Match the actual three-argument C API.
+          replace(
+              "module/native/backend_deepfilternet.c",
+              "df_create(const char* path, float atten_lim_db);",
+              "df_create(const char* path, float atten_lim_db, const char* log_level);"
+          )
+          replace(
+              "module/native/backend_deepfilternet.c",
+              "extern ptrdiff_t df_get_frame_length",
+              "extern size_t    df_get_frame_length"
+          )
+          replace(
+              "module/native/backend_deepfilternet.c",
+              "df_create(DF_MODEL_PATH, s->atten_db)",
+              'df_create("", s->atten_db, NULL)'
+          )
 
-          # Restrict this experimental DF adapter to 48 kHz.
-          # Other rates fall back to RNNoise.
-          replace(
-              "module/native/backend_deepfilternet.c",
-              "df_state_t* s = (df_state_t*)calloc(1, sizeof(*s));",
-              """if (sample_rate != 48000) {
-                  snprintf(err, errlen, "DF build requires 48000 Hz");
-                  return NULL;
-              }
-              df_state_t* s = (df_state_t*)calloc(1, sizeof(*s));"""
-          )
+          # Restrict this experimental DF adapter to 48 kHz.
+          # Other rates fall back to RNNoise.
+          replace(
+              "module/native/backend_deepfilternet.c",
+              "df_state_t* s = (df_state_t*)calloc(1, sizeof(*s));",
+              """if (sample_rate != 48000) {
+                  snprintf(err, errlen, "DF build requires 48000 Hz");
+                  return NULL;
+              }
+              df_state_t* s = (df_state_t*)calloc(1, sizeof(*s));"""
+          )
 
-          # Bound the buffers used by the upstream adapter.
-          replace(
-              "module/native/backend_deepfilternet.c",
-              "if (!s || frames <= 0) return 0;",
-              "if (!s || frames <= 0 || frames > 4096) return 0;"
-          )
+          # Bound the buffers used by the upstream adapter.
+          replace(
+              "module/native/backend_deepfilternet.c",
+              "if (!s || frames <= 0) return 0;",
+              "if (!s || frames <= 0 || frames > 4096) return 0;"
+          )
 
-          # Correct Android legacy audio-effect ABI identifiers.
-          p = Path("module/native/include/audio_effect.h")
-          s = p.read_text()
-          s, n = re.subn(
-              r"^#define AUDIO_EFFECT_LIBRARY_TAG .*",
-              "#define AUDIO_EFFECT_LIBRARY_TAG 0x41454c54u",
-              s, flags=re.M
-          )
-          assert n == 1
-          s, n = re.subn(
-              r"^#define EFFECT_CONTROL_API_VERSION\s+.*",
-              "#define EFFECT_CONTROL_API_VERSION EFFECT_MAKE_API_VERSION(2, 0)",
-              s, flags=re.M
-          )
-          assert n == 1
-          p.write_text(s)
+          # Correct Android legacy audio-effect ABI identifiers.
+          p = Path("module/native/include/audio_effect.h")
+          s = p.read_text()
+          s, n = re.subn(
+              r"^#define AUDIO_EFFECT_LIBRARY_TAG .*",
+              "#define AUDIO_EFFECT_LIBRARY_TAG 0x41454c54u",
+              s, flags=re.M
+          )
+          assert n == 1
+          s, n = re.subn(
+              r"^#define EFFECT_CONTROL_API_VERSION\s+.*",
+              "#define EFFECT_CONTROL_API_VERSION EFFECT_MAKE_API_VERSION(2, 0)",
+              s, flags=re.M
+          )
+          assert n == 1
+          p.write_text(s)
 
-          p = Path("module/native/effect.c")
-          s = p.read_text()
-          s = s.replace(
-              '#include <errno.h>',
-              '#include <errno.h>\n#include <sys/system_properties.h>'
-          )
-          s = s.replace(
-              "int      cur_mode;",
-              "uint32_t prop_serial;\n    int      cur_mode;"
-          )
-          s = s.replace(
-              "if (clarifae_config_changed()) {",
-              """if (c->prop_serial != __system_property_area_serial()) {
-                  c->prop_serial = __system_property_area_serial();"""
-          )
-          s = s.replace(
-              "EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_LAST",
-              "EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_LAST | (1u << 12) | (1u << 14)"
-          )
-          s = s.replace(
-              "EFFECT_FLAG_TYPE_PRE_PROC | EFFECT_FLAG_INSERT_FIRST",
-              "EFFECT_FLAG_TYPE_PRE_PROC | EFFECT_FLAG_INSERT_FIRST | (1u << 12) | (1u << 14)"
-          )
-          s = s.replace(
-              "int bypass = (!c->cfg.enabled)",
-              "int bypass = (!c->host_enabled) || (!c->cfg.enabled)"
-          )
-          # Leave the engine unloaded until its side is enabled.
-          s = s.replace(
-              "char err[160] = {0};",
-              """if (!c->cfg.enabled ||
-                  !(c->kind == CLF_KIND_OUTPUT ?
-                    c->cfg.out_enabled : c->cfg.in_enabled)) return 0;
-              char err[160] = {0};"""
-          )
-          p.write_text(s)
+          p = Path("module/native/effect.c")
+          s = p.read_text()
+          s = s.replace(
+              '#include <errno.h>',
+              '#include <errno.h>\n#include <sys/system_properties.h>'
+          )
+          s = s.replace(
+              "int      cur_mode;",
+              "uint32_t prop_serial;\n    int      cur_mode;"
+          )
+          s = s.replace(
+              "if (clarifae_config_changed()) {",
+              """if (c->prop_serial != __system_property_area_serial()) {
+                  c->prop_serial = __system_property_area_serial();"""
+          )
+          s = s.replace(
+              "EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_LAST",
+              "EFFECT_FLAG_TYPE_POST_PROC | EFFECT_FLAG_INSERT_LAST | (1u << 12) | (1u << 14)"
+          )
+          s = s.replace(
+              "EFFECT_FLAG_TYPE_PRE_PROC | EFFECT_FLAG_INSERT_FIRST",
+              "EFFECT_FLAG_TYPE_PRE_PROC | EFFECT_FLAG_INSERT_FIRST | (1u << 12) | (1u << 14)"
+          )
+          s = s.replace(
+              "int bypass = (!c->cfg.enabled)",
+              "int bypass = (!c->host_enabled) || (!c->cfg.enabled)"
+          )
+          # Leave the engine unloaded until its side is enabled.
+          s = s.replace(
+              "char err[160] = {0};",
+              """if (!c->cfg.enabled ||
+                  !(c->kind == CLF_KIND_OUTPUT ?
+                    c->cfg.out_enabled : c->cfg.in_enabled)) return 0;
+              char err[160] = {0};"""
+          )
+          p.write_text(s)
 
-          # Link the Rust static library, without a runtime libdf.so.
-          replace(
-              "module/native/CMakeLists.txt",
-              'find_library(DF_LIB df PATHS "${DF_DIR}" "${DF_DIR}/lib")',
-              'set(DF_LIB "${DF_DIR}/libdf.a")'
-          )
-          replace(
-              "module/native/CMakeLists.txt",
-              "target_link_libraries(clarifae ${DF_LIB})",
-              "target_link_libraries(clarifae ${DF_LIB} dl)"
-          )
+          # Link the Rust static library, without a runtime libdf.so.
+          replace(
+              "module/native/CMakeLists.txt",
+              'find_library(DF_LIB df PATHS "${DF_DIR}" "${DF_DIR}/lib")',
+              'set(DF_LIB "${DF_DIR}/libdf.a")'
+          )
+          replace(
+              "module/native/CMakeLists.txt",
+              "target_link_libraries(clarifae ${DF_LIB})",
+              "target_link_libraries(clarifae ${DF_LIB} dl)"
+          )
 
-          # First boot: disabled, microphone off, DF selected.
-          replace(
-              "module/common/functions.sh",
-              "enabled=1\nin_enabled=1\nout_enabled=1\nmode=1",
-              "enabled=0\nin_enabled=0\nout_enabled=1\nmode=3"
-          )
-          replace(
-              "module/customize.sh",
-              "\nconf_init\n",
-              """
-          conf_init
-          conf_set enabled 0
-          conf_set in_enabled 0
-          conf_set out_enabled 1
-          conf_set mode 3
-          conf_set out_targets music
-          conf_set loglevel 2
-          """
-          )
-          replace(
-              "module/customize.sh",
-              "Default engine = RNNoise (works out of the box).",
-              "DeepFilterNet build. Enable playback in WebUI after reboot."
-          )
-          PY
+          # First boot: disabled, microphone off, DF selected.
+          replace(
+              "module/common/functions.sh",
+              "enabled=1\nin_enabled=1\nout_enabled=1\nmode=1",
+              "enabled=0\nin_enabled=0\nout_enabled=1\nmode=3"
+          )
+          replace(
+              "module/customize.sh",
+              "\nconf_init\n",
+              """
+          conf_init
+          conf_set enabled 0
+          conf_set in_enabled 0
+          conf_set out_enabled 1
+          conf_set mode 3
+          conf_set out_targets music
+          conf_set loglevel 2
+          """
+          )
+          replace(
+              "module/customize.sh",
+              "Default engine = RNNoise (works out of the box).",
+              "DeepFilterNet build. Enable playback in WebUI after reboot."
+          )
+          PY
 
-      - name: Build DeepFilterNet static library
-        shell: bash
-        run: |
-          set -euo pipefail
-          TASK_TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TASK_TC/aarch64-linux-android26-clang"
-          export CC_aarch64_linux_android="$TASK_TC/aarch64-linux-android26-clang"
-          export AR_aarch64_linux_android="$TASK_TC/llvm-ar"
-          export CARGO_BUILD_JOBS=2
-          cd deepfilter
-          cargo build --release \
-            --target aarch64-linux-android \
-            -p deep_filter --lib \
-            --no-default-features --features capi \
-            2>&1 | tee ../deepfilter-build.log
-          test -s target/aarch64-linux-android/release/libdf.a
+      - name: Build DeepFilterNet static library
+        shell: bash
+        run: |
+          set -euo pipefail
+          TASK_TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TASK_TC/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="$TASK_TC/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$TASK_TC/llvm-ar"
+          export CARGO_BUILD_JOBS=2
+          cd deepfilter
+          cargo build --release \
+            --target aarch64-linux-android \
+            -p deep_filter --lib \
+            --no-default-features --features capi \
+            2>&1 | tee ../deepfilter-build.log
+          test -s target/aarch64-linux-android/release/libdf.a
 
-      - name: Prepare RNNoise fallback
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd module
-          curl --fail --location --retry 3 \
-            https://downloads.xiph.org/releases/rnnoise/rnnoise-0.2.tar.gz \
-            --output rnnoise-0.2.tar.gz
-          bash scripts/fetch_deps.sh
-          test -s native/third_party/rnnoise/src/rnnoise_data.c
+      - name: Prepare RNNoise fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd module
+          curl --fail --location --retry 3 \
+            https://downloads.xiph.org/releases/rnnoise/rnnoise-0.2.tar.gz \
+            --output rnnoise-0.2.tar.gz
+          bash scripts/fetch_deps.sh
+          test -s native/third_party/rnnoise/src/rnnoise_data.c
 
-      - name: Build Android audio effect
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -S module/native -B native-build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="-include stdio.h" \
-            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
-            -DCLARIFAE_WITH_DF=ON \
-            -DDF_DIR="$GITHUB_WORKSPACE/deepfilter/target/aarch64-linux-android/release"
-          cmake --build native-build --parallel 2 \
-            2>&1 | tee native-build.log
+      - name: Build Android audio effect
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S module/native -B native-build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="-include stdio.h" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,--no-undefined -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384" \
+            -DCLARIFAE_WITH_DF=ON \
+            -DDF_DIR="$GITHUB_WORKSPACE/deepfilter/target/aarch64-linux-android/release"
+          cmake --build native-build --parallel 2 \
+            2>&1 | tee native-build.log
 
-      - name: Check and package
-        shell: bash
-        run: |
-          set -euo pipefail
-          TASK_TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          TASK_SO=native-build/libclarifae.so
+      - name: Check and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          TASK_TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          TASK_SO=native-build/libclarifae.so
 
-          "$TASK_TC/llvm-readelf" -h -l -d -Ws "$TASK_SO" > elf-report.txt
-          python3 <<'PY'
-          from pathlib import Path
-          import struct
+          "$TASK_TC/llvm-readelf" -h -l -d -Ws "$TASK_SO" > elf-report.txt
+          python3 <<'PY'
+          from pathlib import Path
+          import struct
 
-          data = Path("native-build/libclarifae.so").read_bytes()
-          assert data[:4] == b"\x7fELF" and data[4] == 2
-          assert struct.unpack_from("<H", data, 18)[0] == 183
-          offset = struct.unpack_from("<Q", data, 32)[0]
-          size, count = struct.unpack_from("<HH", data, 54)
-          loads = []
-          for i in range(count):
-              p = struct.unpack_from("<IIQQQQQQ", data, offset + i * size)
-              if p[0] == 1:
-                  loads.append(p)
-                  assert p[7] >= 16384
-                  assert (p[2] - p[3]) % 16384 == 0
-          assert loads
-          report = Path("elf-report.txt").read_text()
-          assert "AELI" in report
-          assert "libdf.so" not in report
-          PY
+          data = Path("native-build/libclarifae.so").read_bytes()
+          assert data[:4] == b"\x7fELF" and data[4] == 2
+          assert struct.unpack_from("<H", data, 18)[0] == 183
+          offset = struct.unpack_from("<Q", data, 32)[0]
+          size, count = struct.unpack_from("<HH", data, 54)
+          loads = []
+          for i in range(count):
+              p = struct.unpack_from("<IIQQQQQQ", data, offset + i * size)
+              if p[0] == 1:
+                  loads.append(p)
+                  assert p[7] >= 16384
+                  assert (p[2] - p[3]) % 16384 == 0
+          assert loads
+          report = Path("elf-report.txt").read_text()
+          assert "AELI" in report
+          assert "libdf.so" not in report
+          PY
 
-          mkdir -p stage/lib/arm64-v8a stage/LICENSES dist
-          for item in module.prop META-INF common webroot customize.sh \
-            post-fs-data.sh service.sh uninstall.sh sepolicy.rule system.prop; do
-            cp -a "module/$item" stage/
-          done
-          cp "$TASK_SO" stage/lib/arm64-v8a/
-          "$TASK_TC/llvm-strip" --strip-unneeded \
-            stage/lib/arm64-v8a/libclarifae.so
+          mkdir -p stage/lib/arm64-v8a stage/LICENSES dist
+          for item in module.prop META-INF common webroot customize.sh \
+            post-fs-data.sh service.sh uninstall.sh sepolicy.rule system.prop; do
+            cp -a "module/$item" stage/
+          done
+          cp "$TASK_SO" stage/lib/arm64-v8a/
+          "$TASK_TC/llvm-strip" --strip-unneeded \
+            stage/lib/arm64-v8a/libclarifae.so
 
-          find deepfilter -maxdepth 2 -type f -name 'LICENSE*' \
-            -exec cp {} stage/LICENSES/ \;
-          cp module/native/third_party/rnnoise/COPYING \
-            stage/LICENSES/RNNoise-COPYING
+          find deepfilter -maxdepth 2 -type f -name 'LICENSE*' \
+            -exec cp {} stage/LICENSES/ \;
+          cp module/native/third_party/rnnoise/COPYING \
+            stage/LICENSES/RNNoise-COPYING
 
-          {
-            echo "Experimental ARM64 DeepFilterNet build"
-            echo "Clarifae: 505c0a9a5f1578ddea48eb30747dc15d2978b733"
-            echo "DeepFilterNet: 7b14b895fe7fc42cab72b4a4c1e49c982bd6404b"
-            echo "DF model embedded; libdf statically linked."
-            echo "DF adapter: 48 kHz; stereo is downmixed to mono."
-            echo "Other rates fall back to RNNoise."
-            echo "Not device-tested on Android 17."
-            rustc --version
-          } > stage/BUILD-INFO.txt
+          {
+            echo "Experimental ARM64 DeepFilterNet build"
+            echo "Clarifae: 505c0a9a5f1578ddea48eb30747dc15d2978b733"
+            echo "DeepFilterNet: 7b14b895fe7fc42cab72b4a4c1e49c982bd6404b"
+            echo "DF model embedded; libdf statically linked."
+            echo "DF adapter: 48 kHz; stereo is downmixed to mono."
+            echo "Other rates fall back to RNNoise."
+            echo "Not device-tested on Android 17."
+            rustc --version
+          } > stage/BUILD-INFO.txt
 
-          cd stage
-          zip -qr ../dist/Clarifae-DeepFilterNet-arm64-experimental.zip .
-          cd ../dist
-          sha256sum *.zip > SHA256SUMS.txt
+          cd stage
+          zip -qr ../dist/Clarifae-DeepFilterNet-arm64-experimental.zip .
+          cd ../dist
+          sha256sum *.zip > SHA256SUMS.txt
 
-      - name: Upload module
-        uses: actions/upload-artifact@v4
-        with:
-          name: Clarifae-DeepFilterNet-arm64
-          path: dist/
-          if-no-files-found: error
+      - name: Upload module
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clarifae-DeepFilterNet-arm64
+          path: dist/
+          if-no-files-found: error
 
-      - name: Upload build reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-reports
-          path: |
-            *build.log
-            elf-report.txt
-          if-no-files-found: ignore
+      - name: Upload build reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            *build.log
+            elf-report.txt
+          if-no-files-found: ignore
