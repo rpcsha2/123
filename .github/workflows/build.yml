@@ -192,7 +192,7 @@ jobs:
               'set(DF_LIB "${DF_DIR}/libdf.a")'
           )
 
-                    replace(
+          replace(
               "module/native/CMakeLists.txt",
               "target_link_libraries(clarifae ${DF_LIB})",
               "target_link_libraries(clarifae ${DF_LIB} dl)"
