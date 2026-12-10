@@ -192,10 +192,16 @@ jobs:
               'set(DF_LIB "${DF_DIR}/libdf.a")'
           )
 
-          replace(
+                    replace(
               "module/native/CMakeLists.txt",
               "target_link_libraries(clarifae ${DF_LIB})",
               "target_link_libraries(clarifae ${DF_LIB} dl)"
+          )
+
+          replace(
+              "module/native/CMakeLists.txt",
+              'list(FILTER RNN_SRCS EXCLUDE REGEX "(dump_features|dump_rnnoise_tables|write_weights)")',
+              'list(FILTER RNN_SRCS EXCLUDE REGEX "(dump_features|dump_rnnoise_tables|write_weights|rnnoise_data_little)")'
           )
 
           # First boot: disabled, microphone off, DF selected.
