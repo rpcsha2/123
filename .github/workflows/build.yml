@@ -220,14 +220,11 @@ jobs:
             2>&1 | tee ../deepfilter-build.log
           test -s target/aarch64-linux-android/release/libdf.a
 
-      - name: Prepare RNNoise fallback
+            - name: Prepare RNNoise fallback
         shell: bash
         run: |
           set -euo pipefail
           cd module
-          curl --fail --location --retry 3 \
-            https://downloads.xiph.org/releases/rnnoise/rnnoise-0.2.tar.gz \
-            --output rnnoise-0.2.tar.gz
           bash scripts/fetch_deps.sh
           test -s native/third_party/rnnoise/src/rnnoise_data.c
 
